@@ -52,6 +52,20 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Migrations
+    |--------------------------------------------------------------------------
+    |
+    | The package loads its own migrations for the shops table. Disable this
+    | when your application owns the shops table schema itself, e.g. after
+    | migrating an existing users/shops table from another Shopify package.
+    | Publishing the migrations (tag "shopify-migrations") keeps working.
+    |
+    */
+
+    'run_migrations' => env('SHOPIFY_RUN_MIGRATIONS', true),
+
+    /*
+    |--------------------------------------------------------------------------
     | Token Exchange Configuration
     |--------------------------------------------------------------------------
     |
@@ -62,6 +76,28 @@ return [
 
     'token_exchange' => [
         'default_token_type' => 'offline', // 'online' or 'offline'
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Token Refresh
+    |--------------------------------------------------------------------------
+    |
+    | Expiring offline tokens are refreshed one process at a time per shop, as
+    | Shopify requires, using a cache lock. The lock store must be shared by
+    | every web and queue process (database, redis, file on a single server):
+    | null uses the default cache store.
+    |
+    */
+
+    'token_refresh' => [
+        'lock_store' => env('SHOPIFY_TOKEN_REFRESH_LOCK_STORE'),
+
+        // How long a refresh may hold the lock before it is released anyway.
+        'lock_seconds' => env('SHOPIFY_TOKEN_REFRESH_LOCK_SECONDS', 30),
+
+        // How long another process waits for a running refresh.
+        'lock_wait_seconds' => env('SHOPIFY_TOKEN_REFRESH_LOCK_WAIT', 15),
     ],
 
     /*

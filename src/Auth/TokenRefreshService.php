@@ -5,6 +5,8 @@ namespace Esign\LaravelShopify\Auth;
 use Esign\LaravelShopify\Enums\LogCategory;
 use Esign\LaravelShopify\Models\Shop;
 use Esign\LaravelShopify\Support\ShopifyLogger;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Support\Facades\Cache;
 use Shopify\App\ShopifyApp;
 use Shopify\App\Types\TokenExchangeResult;
 
@@ -12,9 +14,20 @@ use Shopify\App\Types\TokenExchangeResult;
  * Service for refreshing expired access tokens using refresh tokens.
  *
  * Uses the official Shopify PHP library's built-in token refresh functionality.
+ * Refreshes are serialised per shop with a cache lock, and a stale model takes
+ * over a token another process already stored instead of refreshing again.
  */
 class TokenRefreshService
 {
+    /** Token columns that are synced from the database into a stale model. */
+    protected const TOKEN_ATTRIBUTES = [
+        'access_token',
+        'access_token_expires_at',
+        'refresh_token',
+        'refresh_token_expires_at',
+        'access_token_last_refreshed_at',
+    ];
+
     public function __construct(
         protected ShopifyApp $shopifyApp,
     ) {}
@@ -33,6 +46,43 @@ class TokenRefreshService
      */
     public function refreshAccessToken(Shop $shop): bool
     {
+        // Shopify asks to serialise refreshes per shop: a process that refreshes
+        // with a refresh token another process already rotated gets invalid_grant.
+        $lock = Cache::store(config('shopify.token_refresh.lock_store'))->lock(
+            'shopify:token-refresh:'.$shop->getKey(),
+            (int) config('shopify.token_refresh.lock_seconds', 30)
+        );
+
+        try {
+            return $lock->block(
+                (int) config('shopify.token_refresh.lock_wait_seconds', 15),
+                fn () => $this->refreshWhileLocked($shop)
+            );
+        } catch (LockTimeoutException) {
+            ShopifyLogger::log(LogCategory::TokenLifecycle)->warning('Token refresh lock timeout, using the stored token', [
+                'shop' => $shop->domain,
+            ]);
+
+            return $this->syncFromDatabase($shop) ?? false;
+        }
+    }
+
+    /**
+     * Refresh while holding the shop's lock.
+     *
+     * The model may be stale (a long-running job or command loaded it before
+     * another process refreshed or converted the token), so the stored token
+     * is checked first: when it changed, the model takes it over and the
+     * caller retries with it instead of refreshing again.
+     */
+    protected function refreshWhileLocked(Shop $shop): bool
+    {
+        $changed = $this->syncFromDatabase($shop);
+
+        if ($changed !== null) {
+            return $changed;
+        }
+
         try {
             ShopifyLogger::log(LogCategory::TokenLifecycle)->info('Attempting token refresh', [
                 'shop' => $shop->domain,
@@ -72,6 +122,32 @@ class TokenRefreshService
     }
 
     /**
+     * Take over the stored tokens when another process replaced the access
+     * token the model holds (refresh, token exchange, conversion).
+     *
+     * @return bool|null null when the stored token is the one the model holds
+     *                   (nothing changed), otherwise whether a token is stored
+     */
+    protected function syncFromDatabase(Shop $shop): ?bool
+    {
+        $stored = $shop->newQueryWithoutScopes()->whereKey($shop->getKey())->first(self::TOKEN_ATTRIBUTES);
+
+        if ($stored === null || $stored->access_token === $shop->access_token) {
+            return null;
+        }
+
+        // Raw attributes, so casts on the app's model (e.g. encrypted) stay intact.
+        $shop->setRawAttributes(array_merge($shop->getAttributes(), $stored->getAttributes()));
+        $shop->syncOriginalAttributes(self::TOKEN_ATTRIBUTES);
+
+        ShopifyLogger::log(LogCategory::TokenLifecycle)->info('Token was replaced by another process, using the stored token', [
+            'shop' => $shop->domain,
+        ]);
+
+        return $shop->access_token !== null;
+    }
+
+    /**
      * Persist a freshly refreshed token (Shopify rotates the refresh token too).
      */
     protected function storeRefreshedToken(Shop $shop, TokenExchangeResult $result): bool
@@ -103,7 +179,20 @@ class TokenRefreshService
             'error_detail' => $result->log->detail,
         ]);
 
-        $this->clearTokens($shop);
+        // Only clear the tokens that were rejected: a token exchange (merchant
+        // opening the app) may have stored a new pair in the meantime.
+        $cleared = $shop->newQueryWithoutScopes()
+            ->whereKey($shop->getKey())
+            ->where('access_token', $shop->getRawOriginal('access_token'))
+            ->update($this->emptyTokens());
+
+        if ($cleared === 0) {
+            return $this->syncFromDatabase($shop) ?? false;
+        }
+
+        ShopifyLogger::log(LogCategory::TokenLifecycle)->info('Clearing tokens', ['shop' => $shop->domain]);
+
+        $shop->forceFill($this->emptyTokens())->syncOriginalAttributes(array_keys($this->emptyTokens()));
 
         return false;
     }
@@ -129,11 +218,19 @@ class TokenRefreshService
     {
         ShopifyLogger::log(LogCategory::TokenLifecycle)->info('Clearing tokens', ['shop' => $shop->domain]);
 
-        $shop->update([
+        $shop->update($this->emptyTokens());
+    }
+
+    /**
+     * @return array<string, null>
+     */
+    protected function emptyTokens(): array
+    {
+        return [
             'access_token' => null,
             'access_token_expires_at' => null,
             'refresh_token' => null,
             'refresh_token_expires_at' => null,
-        ]);
+        ];
     }
 }

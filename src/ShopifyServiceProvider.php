@@ -59,8 +59,10 @@ class ShopifyServiceProvider extends ServiceProvider
             __DIR__.'/../database/migrations/' => database_path('migrations'),
         ], 'shopify-migrations');
 
-        // Load migrations
-        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        // Load migrations, unless the application owns the shops table schema
+        if (config('shopify.run_migrations', true)) {
+            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        }
 
         // Publish views
         $this->publishes([

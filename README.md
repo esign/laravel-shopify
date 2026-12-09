@@ -681,6 +681,33 @@ $shop->markAsReinstalled();
 $token = $shop->access_token;
 ```
 
+### Token Refresh
+
+Expiring offline tokens are refreshed when a request returns 401 and the stored token has expired. Refreshes are
+serialised per shop with a cache lock, as Shopify requires: a process holding a stale shop model (a long-running job
+or command) takes over the token another process stored instead of refreshing with a rotated refresh token, and a
+rejected refresh only clears the tokens that were rejected.
+
+The lock uses the default cache store. It must be shared by all web and queue processes (database, redis, or file on a
+single server):
+
+```env
+SHOPIFY_TOKEN_REFRESH_LOCK_STORE=database
+SHOPIFY_TOKEN_REFRESH_LOCK_SECONDS=30
+SHOPIFY_TOKEN_REFRESH_LOCK_WAIT=15
+```
+
+### Owning the Shops Table
+
+When the application manages the `shops` table schema itself, for example after migrating an existing table from
+another Shopify package, switch off the package migrations:
+
+```env
+SHOPIFY_RUN_MIGRATIONS=false
+```
+
+Publishing the migrations (`--tag=shopify-migrations`) keeps working.
+
 ### Logging
 
 Control what gets logged in `config/shopify.php`:
