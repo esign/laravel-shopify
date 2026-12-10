@@ -3,6 +3,8 @@
 namespace Esign\LaravelShopify\Exceptions;
 
 use Esign\LaravelShopify\Enums\LogCategory;
+use Esign\LaravelShopify\Http\Controllers\AuthController;
+use Esign\LaravelShopify\Models\Shop;
 use Esign\LaravelShopify\Support\ShopifyLogger;
 use Esign\LaravelShopify\Support\ShopifyResponse;
 use Illuminate\Http\Request;
@@ -11,7 +13,8 @@ use Illuminate\Http\Request;
  * Handler for rendering Shopify authentication exceptions.
  *
  * This handler provides appropriate responses based on the request type:
- * - Embedded app (document): Redirect to token refresh
+ * - Embedded app (document): Redirect to token refresh, or 400 when no shop can be determined
+ * - Embedded app (JSON request without Authorization): JSON 401 with retry header
  * - Embedded app (XHR): JSON 401 with retry header
  * - Webhooks: JSON 401
  * - App Proxy: JSON 403
@@ -106,10 +109,25 @@ class ShopifyAuthenticationExceptionHandler
         // Check if this is a document request (initial page load) or XHR request
         $isDocumentRequest = ! $request->headers->has('Authorization');
 
+        // An API call without a session token: a redirect to the HTML bounce
+        // page can't help a fetch, so answer 401 like any other XHR.
+        if ($isDocumentRequest && $request->expectsJson()) {
+            $isDocumentRequest = false;
+        }
+
         if ($isDocumentRequest) {
+            $shop = $this->resolveShopDomain($request);
+
+            // Shopify's patch-id-token page needs a valid shop and answers
+            // 400 without one, so the redirect could only end there. Answer
+            // the 400 directly (e.g. the app URL opened outside the admin).
+            if ($shop === null) {
+                return app(AuthController::class)->error($request, 400);
+            }
+
             // Redirect to token refresh bounce page
             return redirect()->route('shopify.auth.token-refresh', [
-                'shop' => $request->query('shop'),
+                'shop' => $shop,
                 'host' => $request->query('host'),
                 'shopify-reload' => $request->getRequestUri(),
             ]);
@@ -121,5 +139,35 @@ class ShopifyAuthenticationExceptionHandler
             'error' => 'Unauthorized',
             'message' => 'Session token validation failed',
         ], 401)->header('X-Shopify-Retry-Invalid-Session-Request', '1');
+    }
+
+    /**
+     * The shop for the token refresh redirect: the shop query parameter, or
+     * the shop encoded in Shopify's host parameter (base64 of
+     * "admin.shopify.com/store/{handle}", or "{shop}.myshopify.com/admin"
+     * for older admin URLs). Null when neither yields a valid shop domain.
+     */
+    protected function resolveShopDomain(Request $request): ?string
+    {
+        $shop = $request->query('shop');
+
+        if (is_string($shop) && Shop::isValidDomain($shop)) {
+            return $shop;
+        }
+
+        $host = $request->query('host');
+        $decoded = is_string($host) ? base64_decode(strtr($host, '-_', '+/'), true) : false;
+
+        if (! is_string($decoded)) {
+            return null;
+        }
+
+        if (preg_match('#^admin\.shopify\.com/store/([a-zA-Z0-9][a-zA-Z0-9\-]*)#', $decoded, $matches) === 1) {
+            $decoded = $matches[1].'.myshopify.com';
+        } else {
+            $decoded = explode('/', $decoded)[0];
+        }
+
+        return Shop::isValidDomain($decoded) ? $decoded : null;
     }
 }

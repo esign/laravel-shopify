@@ -115,6 +115,11 @@ The package automatically registers these routes:
 
 **There are no OAuth routes** (`/auth/install`, `/auth/callback`) because Shopify manages installation automatically.
 
+When an embedded app request has no valid session token:
+- a page load with a valid `shop` query parameter (or a `host` parameter that encodes the shop) is redirected to the token refresh bounce page;
+- a page load without any way to tell the shop (e.g. the app URL opened outside the Shopify admin) answers 400, since Shopify's bounce page can't work without the shop;
+- a request with an `Authorization` header or `Accept: application/json` answers 401 with `X-Shopify-Retry-Invalid-Session-Request`, which App Bridge retries with a fresh token.
+
 #### Overriding or disabling package routes
 
 Every route can be relocated or disabled via the `routes` block in `config/shopify.php` — useful when your application already uses `/` for something else:
