@@ -9,6 +9,7 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Shopify\App\ShopifyApp;
 use Shopify\App\Types\TokenExchangeResult;
+use Throwable;
 
 /**
  * Service for refreshing expired access tokens using refresh tokens.
@@ -48,34 +49,47 @@ class TokenRefreshService
     {
         // Shopify asks to serialise refreshes per shop: a process that refreshes
         // with a refresh token another process already rotated gets invalid_grant.
-        $lock = Cache::store(config('shopify.token_refresh.lock_store'))->lock(
-            'shopify:token-refresh:'.$shop->getKey(),
-            (int) config('shopify.token_refresh.lock_seconds', 30)
-        );
-
         try {
-            return $lock->block(
-                (int) config('shopify.token_refresh.lock_wait_seconds', 15),
-                fn () => $this->refreshWhileLocked($shop)
+            $lock = Cache::store(config('shopify.token_refresh.lock_store'))->lock(
+                'shopify:token-refresh:'.$shop->getKey(),
+                (int) config('shopify.token_refresh.lock_seconds', 30)
             );
+            $lock->block((int) config('shopify.token_refresh.lock_wait_seconds', 15));
         } catch (LockTimeoutException) {
             ShopifyLogger::log(LogCategory::TokenLifecycle)->warning('Token refresh lock timeout, using the stored token', [
                 'shop' => $shop->domain,
             ]);
 
             return $this->syncFromDatabase($shop) ?? false;
+        } catch (Throwable $e) {
+            // The lock store is unavailable (cache down, no lock support). Refresh
+            // anyway rather than fail the request: the database checks in
+            // refreshUsingStoredState() still keep a stale refresh from wiping a
+            // newer token, so the worst case is a duplicate refresh.
+            ShopifyLogger::log(LogCategory::TokenLifecycle)->warning('Token refresh lock unavailable, refreshing without lock', [
+                'shop' => $shop->domain,
+                'error' => $e->getMessage(),
+            ]);
+
+            return $this->refreshUsingStoredState($shop);
+        }
+
+        try {
+            return $this->refreshUsingStoredState($shop);
+        } finally {
+            try {
+                $lock->release();
+            } catch (Throwable $e) {
+                // The lock expires by itself after lock_seconds.
+                ShopifyLogger::log(LogCategory::TokenLifecycle)->warning('Token refresh lock could not be released', [
+                    'shop' => $shop->domain,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
     }
 
-    /**
-     * Refresh while holding the shop's lock.
-     *
-     * The model may be stale (a long-running job or command loaded it before
-     * another process refreshed or converted the token), so the stored token
-     * is checked first: when it changed, the model takes it over and the
-     * caller retries with it instead of refreshing again.
-     */
-    protected function refreshWhileLocked(Shop $shop): bool
+    protected function refreshUsingStoredState(Shop $shop): bool
     {
         $changed = $this->syncFromDatabase($shop);
 

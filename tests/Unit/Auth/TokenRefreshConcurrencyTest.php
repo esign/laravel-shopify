@@ -7,8 +7,11 @@ use Esign\LaravelShopify\GraphQL\Client;
 use Esign\LaravelShopify\GraphQL\Contracts\Query;
 use Esign\LaravelShopify\Models\Shop;
 use Esign\LaravelShopify\Tests\TestCase;
+use Illuminate\Cache\ArrayLock;
+use Illuminate\Cache\ArrayStore;
 use Illuminate\Support\Facades\Cache;
 use Mockery;
+use RuntimeException;
 use Shopify\App\ShopifyApp;
 use Shopify\App\Types\GQLResult;
 use Shopify\App\Types\Log as ShopifyLog;
@@ -196,6 +199,82 @@ class TokenRefreshConcurrencyTest extends TestCase
         app(TokenRefreshService::class)->refreshAccessToken($shop);
 
         $this->assertTrue(Cache::lock('shopify:token-refresh:'.$shop->getKey(), 30)->get());
+    }
+
+    /**
+     * Point the lock at a cache store that fails: 'lock' throws when the lock is
+     * requested (cache down), 'release' throws only when it is released.
+     */
+    private function useBrokenLockStore(string $failOn): void
+    {
+        Cache::extend('broken-locks', fn () => Cache::repository(new class($failOn) extends ArrayStore
+        {
+            public function __construct(private string $failOn)
+            {
+                parent::__construct();
+            }
+
+            public function lock($name, $seconds = 0, $owner = null)
+            {
+                if ($this->failOn === 'lock') {
+                    throw new RuntimeException('Connection refused');
+                }
+
+                return new class($this, $name, $seconds, $owner) extends ArrayLock
+                {
+                    public function release()
+                    {
+                        throw new RuntimeException('Connection lost');
+                    }
+                };
+            }
+        }));
+
+        config([
+            'cache.stores.broken-locks' => ['driver' => 'broken-locks'],
+            'shopify.token_refresh.lock_store' => 'broken-locks',
+        ]);
+    }
+
+    /** @test */
+    public function it_refreshes_without_the_lock_when_the_lock_store_is_unavailable()
+    {
+        $this->useBrokenLockStore('lock');
+        $shop = $this->expiringShop();
+
+        $this->shopifyApp()->shouldReceive('refreshTokenExchangedAccessToken')
+            ->once()
+            ->andReturn($this->refreshResult('success', 'new'));
+
+        $this->assertTrue(app(TokenRefreshService::class)->refreshAccessToken($shop));
+        $this->assertSame('shpca_new', $shop->fresh()->access_token);
+    }
+
+    /** @test */
+    public function without_the_lock_a_stale_model_still_takes_over_the_stored_token()
+    {
+        $this->useBrokenLockStore('lock');
+        $shop = $this->expiringShop();
+        $this->storeElsewhere($shop);
+
+        $this->shopifyApp()->shouldNotReceive('refreshTokenExchangedAccessToken');
+
+        $this->assertTrue(app(TokenRefreshService::class)->refreshAccessToken($shop));
+        $this->assertSame('shpca_other', $shop->access_token);
+    }
+
+    /** @test */
+    public function a_failing_lock_release_does_not_fail_the_refresh()
+    {
+        $this->useBrokenLockStore('release');
+        $shop = $this->expiringShop();
+
+        $this->shopifyApp()->shouldReceive('refreshTokenExchangedAccessToken')
+            ->once()
+            ->andReturn($this->refreshResult('success', 'new'));
+
+        $this->assertTrue(app(TokenRefreshService::class)->refreshAccessToken($shop));
+        $this->assertSame('shpca_new', $shop->fresh()->access_token);
     }
 
     /** @test */

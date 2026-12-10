@@ -697,6 +697,10 @@ SHOPIFY_TOKEN_REFRESH_LOCK_SECONDS=30
 SHOPIFY_TOKEN_REFRESH_LOCK_WAIT=15
 ```
 
+If the lock store is unavailable (cache down, a store without lock support), the refresh runs without the lock and logs
+a warning instead of failing the request. The database checks still keep a stale refresh from clearing a newer token,
+so the worst case is a duplicate refresh.
+
 ### Owning the Shops Table
 
 When the application manages the `shops` table schema itself, for example after migrating an existing table from
