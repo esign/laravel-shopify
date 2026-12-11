@@ -6,6 +6,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Date;
 use Shopify\App\Types\TokenExchangeAccessToken;
 
 class Shop extends Authenticatable
@@ -151,11 +153,25 @@ class Shop extends Authenticatable
     {
         $this->update([
             'access_token' => $accessToken->token,
-            'access_token_expires_at' => $accessToken->expires,
+            'access_token_expires_at' => $this->toAppTimezone($accessToken->expires),
             'refresh_token' => $accessToken->refreshToken ?? null,
-            'refresh_token_expires_at' => $accessToken->refreshTokenExpires ?? null,
+            'refresh_token_expires_at' => $this->toAppTimezone($accessToken->refreshTokenExpires ?? null),
             'access_token_last_refreshed_at' => now(),
         ]);
+    }
+
+    /**
+     * Shopify returns expiry dates in UTC (ISO 8601). Eloquent stores a date
+     * without its offset, so convert it to the app timezone first: otherwise an
+     * app on Europe/Brussels reads a fresh token back as expired an hour ago.
+     */
+    protected function toAppTimezone(?string $timestamp): ?Carbon
+    {
+        if ($timestamp === null || $timestamp === '') {
+            return null;
+        }
+
+        return Date::parse($timestamp)->setTimezone(config('app.timezone'));
     }
 
     /**
