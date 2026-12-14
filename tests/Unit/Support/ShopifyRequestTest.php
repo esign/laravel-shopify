@@ -21,13 +21,15 @@ class ShopifyRequestTest extends TestCase
         $this->assertSame($payload, $built['rawBody']);
     }
 
-    public function test_flattens_multi_value_headers(): void
+    public function test_passes_header_lists_unchanged(): void
     {
         $request = Request::create('/x', 'GET');
         $request->headers->set('X-Test', ['a', 'b']);
+        $request->headers->set('Authorization', 'Bearer token');
 
         $built = ShopifyRequest::fromLaravelRequest($request);
 
-        $this->assertSame('a, b', $built['headers']['x-test']);
+        $this->assertSame(['a', 'b'], $built['headers']['x-test']);
+        $this->assertSame(['Bearer token'], $built['headers']['authorization']);
     }
 }
