@@ -143,6 +143,33 @@ class SessionTokenMiddlewareTest extends TestCase
             ->handle(Request::create('/extension', 'GET'), fn () => response('ok'));
     }
 
+    public function test_cors_preflight_returns_library_response(): void
+    {
+        $corsHeaders = [
+            'Access-Control-Allow-Origin' => '*',
+            'Access-Control-Allow-Headers' => 'Authorization, Content-Type',
+        ];
+
+        $this->mockShopifyApp()
+            ->shouldReceive('verifyCheckoutUIExtReq')
+            ->once()
+            ->andReturn(new ResultWithNonExchangeableIdToken(
+                ok: false,
+                shop: null,
+                idToken: null,
+                log: new LogWithReq('options_request', 'detail', []),
+                response: new ResponseInfo(204, '', $corsHeaders),
+            ));
+
+        $request = Request::create('/extension', 'OPTIONS', server: ['HTTP_ORIGIN' => 'https://extensions.shopifycdn.com']);
+        $response = app(VerifyCheckoutUIExtension::class)
+            ->handle($request, fn () => $this->fail('Preflight must not reach the route'));
+
+        $this->assertSame(204, $response->getStatusCode());
+        $this->assertSame('*', $response->headers->get('Access-Control-Allow-Origin'));
+        $this->assertNull(Auth::user());
+    }
+
     public function test_missing_id_token_throws_authentication_exception(): void
     {
         $this->mockShopifyApp()
