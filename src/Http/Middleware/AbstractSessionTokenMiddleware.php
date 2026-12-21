@@ -5,6 +5,7 @@ namespace Esign\LaravelShopify\Http\Middleware;
 use Closure;
 use Esign\LaravelShopify\Exceptions\ShopifyAuthenticationException;
 use Esign\LaravelShopify\Http\Middleware\Concerns\VerifiesSessionTokens;
+use Esign\LaravelShopify\Support\ShopifyResponse;
 use Illuminate\Http\Request;
 use Shopify\App\ShopifyApp;
 
@@ -81,6 +82,13 @@ abstract class AbstractSessionTokenMiddleware
 
         try {
             $result = $this->verify($this->buildShopifyRequest($request));
+
+            // UI extension CORS preflight: the library returns a 204 with the
+            // CORS headers to send back. Since 1.2.0 that result has ok: false
+            // (a preflight carries no ID token), so check the code, not ok.
+            if (($result->log->code ?? null) === 'options_request') {
+                return ShopifyResponse::toLaravelResponse($result->response);
+            }
 
             if (! $result->ok) {
                 throw new ShopifyAuthenticationException(
