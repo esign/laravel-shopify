@@ -706,6 +706,16 @@ If the lock store is unavailable (cache down, a store without lock support), the
 a warning instead of failing the request. The database checks still keep a stale refresh from clearing a newer token,
 so the worst case is a duplicate refresh.
 
+### OpenSSL Version Warning
+
+With an OpenSSL older than 3.5, connections to Shopify don't use post-quantum key exchange. Everything keeps working,
+but the Shopify library writes a warning to the PHP error log: once per server or worker pool, and once per CLI process
+(so on every cron run that uses the library). If you can't upgrade OpenSSL on the server, silence it with:
+
+```env
+SHOPIFY_OPENSSL_VERSION_WARNING=false
+```
+
 ### Owning the Shops Table
 
 When the application manages the `shops` table schema itself, for example after migrating an existing table from
