@@ -17,6 +17,12 @@ return [
 
     'api_version' => env('SHOPIFY_API_VERSION', '2026-01'),
 
+    // Log a warning (via error_log) when PHP uses an OpenSSL older than 3.5,
+    // which has no post-quantum key exchange for TLS. Requests keep working.
+    // Disable when the server's OpenSSL can't be upgraded: CLI processes such
+    // as cron jobs would otherwise log it on every run.
+    'openssl_version_warning' => env('SHOPIFY_OPENSSL_VERSION_WARNING', true),
+
     /*
     |--------------------------------------------------------------------------
     | Routes

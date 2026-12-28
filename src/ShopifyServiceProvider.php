@@ -40,6 +40,8 @@ class ShopifyServiceProvider extends ServiceProvider
                 clientId: config('shopify.api_key'),
                 clientSecret: config('shopify.api_secret'),
                 oldClientSecret: config('shopify.old_api_secret'),
+                // The library only accepts a real boolean; env values like "0" are strings.
+                opensslVersionWarning: (bool) config('shopify.openssl_version_warning', true),
             );
         });
     }
